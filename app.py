@@ -1,6 +1,8 @@
 import json
 import os
 from datetime import datetime, timedelta
+import re
+import unicodedata
 
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
@@ -147,7 +149,16 @@ def _to_int(value, default=None):
 
 
 def _norm(value):
-    return value.strip().lower() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    s = unicodedata.normalize("NFC", value).lower()
+    s = re.sub(r"[\s\u200b\u200c\u200d\ufeff]+", "", s)
+    return s.strip(".,;:!?\"'()[]{}“”‘’-")
+
+
+def has_real_text(text, min_letters=30):
+    """มีตัวอักษรไทย/อังกฤษจริงพอหรือไม่ (กันกรณี PDF ที่ดึงได้แค่เลขหน้า)"""
+    return len(re.findall(r"[A-Za-z\u0e00-\u0e7f]", text or "")) >= min_letters
 
 
 def public_question(q):
@@ -308,7 +319,15 @@ def dashboard():
         )
         if row:
             loaded = {"id": row["id"], "summary": row["summary"]}
-    return render_template("dashboard.html", loaded=loaded)
+
+    chat_rows = run(
+        "SELECT id, title FROM summaries WHERE user_id = ? "
+        "ORDER BY id DESC LIMIT 50",
+        (session["user_id"],),
+        fetchall=True,
+    )
+    chats = [{"id": r["id"], "title": r["title"]} for r in chat_rows or []]
+    return render_template("dashboard.html", loaded=loaded, chats=chats)
 
 
 @app.route("/api/summarize", methods=["POST"])
@@ -325,6 +344,15 @@ def api_summarize():
     except ValueError as e:
         return jsonify(error=str(e)), 400
 
+    if f and f.filename and not has_real_text(text):
+        return (
+            jsonify(
+                error="ไม่พบข้อความในไฟล์นี้ อาจเป็นสไลด์ที่ส่งออกเป็นรูปภาพ "
+                "ลองคัดลอกข้อความมาวางในช่อง หรือใช้ไฟล์ที่เลือกข้อความได้"
+            ),
+            400,
+        )
+
     if len(text) < 50:
         return jsonify(error="เนื้อหาสั้นเกินไป หรืออ่านข้อความจากไฟล์ไม่ได้"), 400
 
@@ -339,6 +367,7 @@ def api_summarize():
         return jsonify(error="เรียก AI ไม่สำเร็จ ลองใหม่อีกครั้ง"), 502
 
     source_name = f.filename if (f and f.filename) else None
+    title = make_title(summary, source_name)
     summary_id = None
     try:
         summary_id = insert(
@@ -346,7 +375,7 @@ def api_summarize():
             "VALUES (?, ?, ?, ?)",
             (
                 session["user_id"],
-                make_title(summary, source_name),
+                title,
                 source_name,
                 summary,
             ),
@@ -354,7 +383,7 @@ def api_summarize():
     except Exception:
         app.logger.exception("save summary failed")
 
-    return jsonify(summary=summary, summary_id=summary_id)
+    return jsonify(summary=summary, summary_id=summary_id, title=title)
 
 
 @app.route("/api/quiz", methods=["POST"])
@@ -531,6 +560,50 @@ def api_quiz_submit():
         ),
     )
     return jsonify(total=len(quiz), correct=correct, results=results)
+
+
+@app.route("/api/chats/<int:chat_id>")
+def api_chat_get(chat_id):
+    if "user_id" not in session:
+        return jsonify(error="กรุณาเข้าสู่ระบบ"), 401
+
+    s = run(
+        "SELECT id, title, summary FROM summaries WHERE id = ? AND user_id = ?",
+        (chat_id, session["user_id"]),
+        fetchone=True,
+    )
+    if not s:
+        return jsonify(error="ไม่พบรายการนี้"), 404
+
+    q = run(
+        "SELECT id, quiz_json FROM quizzes "
+        "WHERE summary_id = ? AND user_id = ? ORDER BY id DESC",
+        (chat_id, session["user_id"]),
+        fetchone=True,
+    )
+    quiz, quiz_id = None, None
+    if q:
+        quiz = [public_question(x) for x in json.loads(q["quiz_json"])]
+        quiz_id = q["id"]
+
+    return jsonify(
+        summary_id=s["id"],
+        title=s["title"],
+        summary=s["summary"],
+        quiz=quiz,
+        quiz_id=quiz_id,
+    )
+
+
+@app.route("/api/chats/<int:chat_id>", methods=["DELETE"])
+def api_chat_delete(chat_id):
+    if "user_id" not in session:
+        return jsonify(error="กรุณาเข้าสู่ระบบ"), 401
+    run(
+        "DELETE FROM summaries WHERE id = ? AND user_id = ?",
+        (chat_id, session["user_id"]),
+    )
+    return jsonify(ok=True)
 
 
 @app.route("/logout")

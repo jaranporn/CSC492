@@ -35,15 +35,65 @@
     .am-ok:hover{filter:brightness(.96)}
     @keyframes am-pop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
     @media (prefers-reduced-motion:reduce){.am-box{animation:none}}
+
+    .file-icon{cursor:pointer}
+    .file-name{border:none;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
+    .file-name.has-file:hover{text-decoration:underline}
+    .file-action{border:none;background:none;padding:0 4px;font:inherit;font-size:.9rem;color:#757575;cursor:pointer}
+    .file-action:hover{color:#3A6EA5}
+
+    .fp-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);align-items:center;justify-content:center;z-index:1000}
+    .fp-overlay.show{display:flex}
+    .fp-box{background:#fff;border-radius:20px;width:92%;max-width:900px;height:85vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,.2)}
+    .fp-head{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid #e3eaf3}
+    .fp-head h3{margin:0;flex:1;min-width:0;color:#36689f;font-size:1.05rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .fp-link{color:#3A6EA5;font-size:.9rem;text-decoration:none;white-space:nowrap}
+    .fp-link:hover{text-decoration:underline}
+    .fp-close{border:none;background:#eee;color:#555;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:1rem}
+    .fp-close:hover{filter:brightness(.96)}
+    .fp-body{flex:1;min-height:0;overflow:auto}
+    .fp-body iframe{width:100%;height:100%;border:none;display:block}
+    .fp-body pre{margin:0;padding:20px 24px;white-space:pre-wrap;word-break:break-word;font:inherit;line-height:1.7;color:#222}
+    .fp-note{padding:10px 24px;background:#fff4d1;color:#8a6500;font-size:.9rem}
+
+    .am-actions{display:flex;gap:12px;justify-content:center}
+    .am-cancel{border:none;border-radius:999px;padding:10px 26px;font-family:inherit;font-weight:600;font-size:1rem;background:#eee;color:#555;cursor:pointer}
+    .am-cancel:hover{filter:brightness(.96)}
+    .am-ok.danger{background:#fde4e1;color:#d9412f}
     </style>
 
 </head>
 <body class="index-page"
       data-summary-id="{{ loaded.id if loaded else '' }}"
       data-summary="{{ loaded.summary if loaded else '' }}">
+    <div class="dash-layout">
+
+    <aside class="chat-sidebar">
+        <a href="{{ url_for('dashboard') }}" class="new-chat-btn" id="newChatBtn">
+            <span class="plus">+</span> บทเรียนใหม่
+        </a>
+
+        <div class="chat-list-title">ประวัติการสรุป</div>
+        <ul class="chat-list" id="chatList">
+            {% for c in chats %}
+            <li class="chat-item {% if loaded and loaded.id == c.id %}active{% endif %}" data-id="{{ c.id }}">
+                <a href="{{ url_for('dashboard', summary=c.id) }}" title="{{ c.title }}">{{ c.title }}</a>
+                <button type="button" class="chat-del" aria-label="ลบ">×</button>
+            </li>
+            {% else %}
+            <li class="chat-empty">ยังไม่มีประวัติ</li>
+            {% endfor %}
+        </ul>
+    </aside>
+
+    <div class="dash-main">
+
     <header class="index-topbar">
         <h1>AI-Based Lesson Summarizer and Quiz Generator</h1>
-        <a href="{{ url_for('account') }}" class="btn-pill">บัญชีผู้ใช้</a>
+        <div class="topbar-actions">
+            <a href="{{ url_for('account') }}" class="btn-pill">บัญชีผู้ใช้</a>
+            <a href="{{ url_for('logout') }}" class="btn-pill btn-outline" id="btnLogout">ออกจากระบบ</a>
+        </div>
     </header>
 
     <main class="index-panels">
@@ -53,11 +103,13 @@
                 <textarea id="lessonText" placeholder="ใส่ข้อความเพื่อสรุปเนื้อหา"
                     style="width:100%;height:100%;border:none;background:transparent;resize:none;outline:none;font:inherit;"></textarea>
             </div>
-            <label class="file-row" style="cursor:pointer">
-                <span class="file-icon">📁</span>
-                <span id="fileName">เลือกไฟล์ รองรับ PDF / TXT</span>
+            <div class="file-row">
+                <span class="file-icon" id="fileIcon">📁</span>
+                <button type="button" class="file-name" id="fileName">เลือกไฟล์ รองรับ PDF / TXT</button>
+                <button type="button" class="file-action" id="fileChange" hidden>เปลี่ยนไฟล์</button>
+                <button type="button" class="file-action" id="fileClear" aria-label="ล้างไฟล์" hidden>✕</button>
                 <input type="file" id="lessonFile" accept=".pdf,.txt" hidden>
-            </label>
+            </div>
             <div class="btn-center">
                 <button class="btn-yellow" id="btnSummarize">สรุปเนื้อหา</button>
             </div>
@@ -76,6 +128,9 @@
     </section>
     
     </main>
+
+    </div><!-- /dash-main -->
+    </div><!-- /dash-layout -->
 
     <div class="qm-overlay" id="quizModalOverlay">
       <div class="qm-box">
@@ -115,6 +170,41 @@
       </div>
     </div>
 
+    <div class="fp-overlay" id="filePreviewOverlay" role="dialog" aria-modal="true" aria-labelledby="fpTitle">
+      <div class="fp-box">
+        <div class="fp-head">
+          <h3 id="fpTitle"></h3>
+          <a id="fpNewTab" class="fp-link" target="_blank" rel="noopener" hidden>เปิดในแท็บใหม่</a>
+          <button type="button" class="fp-close" id="fpClose" aria-label="ปิด">✕</button>
+        </div>
+        <div class="fp-body" id="fpBody"></div>
+      </div>
+    </div>
+
+    <div class="am-overlay" id="deleteOverlay" role="alertdialog" aria-modal="true" aria-labelledby="deleteTitle">
+      <div class="am-box">
+        <div class="am-icon error">✕</div>
+        <h3 id="deleteTitle">ลบรายการนี้?</h3>
+        <p>สรุปเนื้อหานี้จะถูกลบออกจากประวัติ (คะแนนแบบทดสอบที่เคยทำยังอยู่ในหน้าบัญชีผู้ใช้)</p>
+        <div class="am-actions">
+          <button type="button" class="am-cancel" id="deleteCancel">ยกเลิก</button>
+          <button type="button" class="am-ok danger" id="deleteConfirm">ลบ</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="am-overlay" id="logoutOverlay" role="alertdialog" aria-modal="true" aria-labelledby="logoutTitle">
+      <div class="am-box">
+        <div class="am-icon warning">!</div>
+        <h3 id="logoutTitle">ออกจากระบบ?</h3>
+        <p>คุณต้องการออกจากระบบใช่หรือไม่</p>
+        <div class="am-actions">
+          <button type="button" class="am-cancel" id="logoutCancel">ยกเลิก</button>
+          <button type="button" class="am-ok" id="logoutConfirm">ออกจากระบบ</button>
+        </div>
+      </div>
+    </div>
+
     <div class="am-overlay" id="alertOverlay" role="alertdialog" aria-modal="true" aria-labelledby="alertTitle" aria-describedby="alertMsg">
       <div class="am-box">
         <div class="am-icon warning" id="alertIcon">!</div>
@@ -136,6 +226,123 @@
     const alertTitle = document.getElementById('alertTitle');
     const alertMsg = document.getElementById('alertMsg');
     const alertOk = document.getElementById('alertOk');
+
+    const chatList = document.getElementById('chatList');
+    const newChatBtn = document.getElementById('newChatBtn');
+    const deleteOverlay = document.getElementById('deleteOverlay');
+    const SESSION_KEYS = [
+        'lessonText', 'lessonSummary', 'lessonSummaryId',
+        'quiz', 'quizId', 'quizAnswers', 'quizResult', 'quizScore'
+    ];
+
+    function clearSession() {
+        try { SESSION_KEYS.forEach(k => sessionStorage.removeItem(k)); } catch (e) {}
+    }
+
+    function setActiveChat(id) {
+        chatList.querySelectorAll('.chat-item').forEach(li => {
+            li.classList.toggle('active', !!id && li.dataset.id === String(id));
+        });
+    }
+
+    function addChatItem(id, title) {
+        if (chatList.querySelector('.chat-item[data-id="' + id + '"]')) return;
+        const empty = chatList.querySelector('.chat-empty');
+        if (empty) empty.remove();
+
+        const li = document.createElement('li');
+        li.className = 'chat-item';
+        li.dataset.id = String(id);
+
+        const a = document.createElement('a');
+        a.href = '/dashboard?summary=' + id;
+        a.title = title;
+        a.textContent = title;
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'chat-del';
+        del.setAttribute('aria-label', 'ลบ');
+        del.textContent = '×';
+
+        li.append(a, del);
+        chatList.prepend(li);
+    }
+
+    newChatBtn.addEventListener('click', clearSession);
+
+    const btnLogout = document.getElementById('btnLogout');
+    const logoutOverlay = document.getElementById('logoutOverlay');
+
+    btnLogout.addEventListener('click', (e) => {
+        e.preventDefault();
+        logoutOverlay.classList.add('show');
+        document.getElementById('logoutCancel').focus();
+    });
+
+    function closeLogout() {
+        logoutOverlay.classList.remove('show');
+    }
+
+    document.getElementById('logoutCancel').addEventListener('click', closeLogout);
+    logoutOverlay.addEventListener('click', (e) => {
+        if (e.target === logoutOverlay) closeLogout();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && logoutOverlay.classList.contains('show')) closeLogout();
+    });
+    document.getElementById('logoutConfirm').addEventListener('click', () => {
+        clearSession();
+        location.href = btnLogout.href;
+    });
+
+    let pendingDeleteId = null;
+
+    chatList.addEventListener('click', (e) => {
+        const b = e.target.closest('.chat-del');
+        if (!b) return;
+        pendingDeleteId = b.closest('.chat-item').dataset.id;
+        deleteOverlay.classList.add('show');
+    });
+
+    function closeDelete() {
+        deleteOverlay.classList.remove('show');
+        pendingDeleteId = null;
+    }
+
+    document.getElementById('deleteCancel').addEventListener('click', closeDelete);
+    deleteOverlay.addEventListener('click', (e) => {
+        if (e.target === deleteOverlay) closeDelete();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && deleteOverlay.classList.contains('show')) closeDelete();
+    });
+
+    document.getElementById('deleteConfirm').addEventListener('click', async () => {
+        const id = pendingDeleteId;
+        closeDelete();
+        if (!id) return;
+        try {
+            const res = await fetch('/api/chats/' + id, { method: 'DELETE' });
+            if (!res.ok) throw new Error('delete failed');
+
+            const li = chatList.querySelector('.chat-item[data-id="' + id + '"]');
+            if (li) li.remove();
+            if (!chatList.querySelector('.chat-item')) {
+                const empty = document.createElement('li');
+                empty.className = 'chat-empty';
+                empty.textContent = 'ยังไม่มีประวัติ';
+                chatList.appendChild(empty);
+            }
+
+            if (String(window.currentSummaryId) === String(id)) {
+                clearSession();
+                location.href = '/dashboard';
+            }
+        } catch (e) {
+            showAlert('ลบไม่สำเร็จ ลองใหม่อีกครั้ง', 'error');
+        }
+    });
 
     function showAlert(message, type) {
         type = type || 'warning';
@@ -159,9 +366,101 @@
         if (e.key === 'Escape' && alertOverlay.classList.contains('show')) closeAlert();
     });
 
-    lessonFile.addEventListener('change', () => {
+    const FILE_PLACEHOLDER = 'เลือกไฟล์ รองรับ PDF / TXT';
+    const fileIcon = document.getElementById('fileIcon');
+    const fileChange = document.getElementById('fileChange');
+    const fileClear = document.getElementById('fileClear');
+    const fpOverlay = document.getElementById('filePreviewOverlay');
+    const fpTitle = document.getElementById('fpTitle');
+    const fpBody = document.getElementById('fpBody');
+    const fpNewTab = document.getElementById('fpNewTab');
+    const PREVIEW_TEXT_LIMIT = 30000;
+    let previewUrl = null;
+
+    function refreshFileRow() {
         const f = lessonFile.files[0];
-        fileName.textContent = f ? f.name : 'เลือกไฟล์ รองรับ PDF / TXT';
+        fileName.textContent = f ? f.name : FILE_PLACEHOLDER;
+        fileName.classList.toggle('has-file', !!f);
+        fileName.title = f ? 'คลิกเพื่อดูเนื้อหาในไฟล์' : '';
+        fileChange.hidden = !f;
+        fileClear.hidden = !f;
+    }
+
+    function openFilePreview(file) {
+        fpTitle.textContent = file.name;
+        fpBody.innerHTML = '';
+        fpNewTab.hidden = true;
+
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        if (isPdf) {
+            previewUrl = URL.createObjectURL(file);
+            const frame = document.createElement('iframe');
+            frame.src = previewUrl;
+            frame.title = file.name;
+            fpBody.appendChild(frame);
+            fpNewTab.href = previewUrl;
+            fpNewTab.hidden = false;
+        } else {
+            const pre = document.createElement('pre');
+            pre.textContent = 'กำลังอ่านไฟล์...';
+            fpBody.appendChild(pre);
+
+            const show = (text) => {
+                pre.textContent = text || '(ไฟล์ว่างเปล่า)';
+                if (text && text.length > PREVIEW_TEXT_LIMIT) {
+                    const note = document.createElement('div');
+                    note.className = 'fp-note';
+                    note.textContent = 'ไฟล์ยาวเกิน ' + PREVIEW_TEXT_LIMIT.toLocaleString() +
+                        ' ตัวอักษร ระบบจะสรุปเฉพาะส่วนแรกเท่านั้น';
+                    fpBody.insertBefore(note, pre);
+                }
+            };
+            const reader = new FileReader();
+            reader.onload = () => {
+                const text = String(reader.result || '');
+                if (text.includes('\ufffd')) {
+                    // ไฟล์ .txt ภาษาไทยจาก Windows บางไฟล์ไม่ใช่ UTF-8
+                    const retry = new FileReader();
+                    retry.onload = () => show(String(retry.result || ''));
+                    retry.onerror = () => show(text);
+                    retry.readAsText(file, 'windows-874');
+                } else {
+                    show(text);
+                }
+            };
+            reader.onerror = () => { pre.textContent = 'อ่านไฟล์ไม่สำเร็จ'; };
+            reader.readAsText(file, 'UTF-8');
+        }
+        fpOverlay.classList.add('show');
+    }
+
+    function closeFilePreview() {
+        fpOverlay.classList.remove('show');
+        fpBody.innerHTML = '';
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    }
+
+    lessonFile.addEventListener('change', refreshFileRow);
+    fileIcon.addEventListener('click', () => lessonFile.click());
+    fileChange.addEventListener('click', () => lessonFile.click());
+    fileClear.addEventListener('click', () => {
+        lessonFile.value = '';
+        refreshFileRow();
+    });
+    fileName.addEventListener('click', () => {
+        const f = lessonFile.files[0];
+        if (f) openFilePreview(f);
+        else lessonFile.click();
+    });
+    document.getElementById('fpClose').addEventListener('click', closeFilePreview);
+    fpOverlay.addEventListener('click', (e) => {
+        if (e.target === fpOverlay) closeFilePreview();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && fpOverlay.classList.contains('show')) closeFilePreview();
     });
 
     const pageData = document.body.dataset;
@@ -184,6 +483,8 @@
             out.innerHTML = DOMPurify.sanitize(marked.parse(savedSummary));
         }
     } catch (e) {}
+
+    setActiveChat(window.currentSummaryId || null);
 
     lessonText.addEventListener('input', () => {
         try { sessionStorage.setItem('lessonText', lessonText.value); } catch (e) {}
@@ -220,6 +521,11 @@
                 out.innerHTML = DOMPurify.sanitize(marked.parse(data.summary));
                 window.currentSummary = data.summary;
                 window.currentSummaryId = data.summary_id || null;
+                if (data.summary_id) {
+                    addChatItem(data.summary_id, data.title || 'บทเรียนไม่มีชื่อ');
+                }
+                setActiveChat(window.currentSummaryId);
+                history.replaceState(null, '', data.summary_id ? '/dashboard?summary=' + data.summary_id : '/dashboard');
                 try {
                     sessionStorage.setItem('lessonSummary', data.summary);
                     if (data.summary_id) sessionStorage.setItem('lessonSummaryId', String(data.summary_id));
