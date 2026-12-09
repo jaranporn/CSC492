@@ -13,6 +13,7 @@
   .profile-name{font-size:1.6rem;font-weight:700;color:var(--blue);margin:0 0 6px}
   .profile-email{color:#777;margin:0}
   .section-title{color:var(--blue);font-size:1.4rem;margin:28px 0 16px}
+  .history-subject{font-size:1.15rem;font-weight:600;color:var(--blue);margin:0 0 4px;word-break:break-word}
   .history-date{color:#999;font-size:.95rem;margin:0 0 10px}
   .lesson-title{font-size:1.2rem;color:#222;margin:0 0 12px}
   .history-questions{margin-top:14px}
@@ -57,6 +58,7 @@
   {% if history %}
     {% for h in history %}
     <div class="card">
+      <p class="history-subject">{{ h.subject }}</p>
       <p class="history-date">{{ h.created_at }}</p>
       <div class="row {{ 'ok' if h.pct >= 50 else 'bad' }}">
         <span class="mark">{{ h.pct }}%</span>

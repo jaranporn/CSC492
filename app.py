@@ -156,6 +156,17 @@ def _norm(value):
     return s.strip(".,;:!?\"'()[]{}“”‘’-")
 
 
+RATE_LIMIT_MSG = (
+    "ตอนนี้ Typhoon API ถูกเรียกใช้ถี่เกินกำหนด "
+    "กรุณารอสักครู่ (ประมาณ 1 นาที) แล้วลองใหม่อีกครั้ง"
+)
+RATE_NOTICE = "ระบบ AI ถูกเรียกใช้ถี่ ต้องรอคิวสักครู่ จึงใช้เวลานานกว่าปกติ"
+
+
+def is_rate_limited(exc):
+    return type(exc).__name__ == "RateLimited"
+
+
 def has_real_text(text, min_letters=30):
     """มีตัวอักษรไทย/อังกฤษจริงพอหรือไม่ (กันกรณี PDF ที่ดึงได้แค่เลขหน้า)"""
     return len(re.findall(r"[A-Za-z\u0e00-\u0e7f]", text or "")) >= min_letters
@@ -358,11 +369,17 @@ def api_summarize():
 
     text = text[:30000]
 
+    slowed = False
     try:
-        from llm import summarize_long
+        from llm import summarize_long, rate_limit_hits
 
+        hits_before = rate_limit_hits()
         summary = summarize_long(text)
-    except Exception:
+        slowed = rate_limit_hits() > hits_before
+    except Exception as e:
+        if is_rate_limited(e):
+            app.logger.warning("Typhoon rate limited (summarize)")
+            return jsonify(error=RATE_LIMIT_MSG, rate_limited=True), 429
         app.logger.exception("summarize failed")
         return jsonify(error="เรียก AI ไม่สำเร็จ ลองใหม่อีกครั้ง"), 502
 
@@ -383,7 +400,12 @@ def api_summarize():
     except Exception:
         app.logger.exception("save summary failed")
 
-    return jsonify(summary=summary, summary_id=summary_id, title=title)
+    return jsonify(
+        summary=summary,
+        summary_id=summary_id,
+        title=title,
+        notice=RATE_NOTICE if slowed else None,
+    )
 
 
 @app.route("/api/quiz", methods=["POST"])
@@ -434,7 +456,10 @@ def api_quiz():
             difficulty=difficulty,
             n_choices=num_choices,
         )
-    except Exception:
+    except Exception as e:
+        if is_rate_limited(e):
+            app.logger.warning("Typhoon rate limited (quiz)")
+            return jsonify(error=RATE_LIMIT_MSG, rate_limited=True), 429
         app.logger.exception("generate_quiz failed")
         return jsonify(error="สร้างข้อสอบไม่สำเร็จ ลองใหม่อีกครั้ง"), 502
 
@@ -657,9 +682,11 @@ def account():
 
     rows = run(
         """
-        SELECT h.total, h.correct, h.created_at, h.answers_json, q.quiz_json
+        SELECT h.total, h.correct, h.created_at, h.answers_json, q.quiz_json,
+               s.title AS subject
         FROM quiz_history h
         LEFT JOIN quizzes q ON q.id = h.quiz_id
+        LEFT JOIN summaries s ON s.id = q.summary_id
         WHERE h.user_id = ? ORDER BY h.created_at DESC LIMIT 10
     """,
         (session["user_id"],),
@@ -698,6 +725,7 @@ def account():
                 "correct": c,
                 "pct": pct,
                 "created_at": created_str,
+                "subject": r["subject"] or "บทเรียนที่ถูกลบแล้ว",
                 "review": review,
             }
         )

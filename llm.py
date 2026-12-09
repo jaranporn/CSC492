@@ -1,42 +1,90 @@
-import os, json, re, time, random
+import os, json, re, time, random, threading
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import OpenAI, RateLimitError, APIConnectionError, APIStatusError
 
 load_dotenv()
 client = OpenAI(
     api_key=os.getenv("TYPHOON_API_KEY"),
     base_url=os.getenv("TYPHOON_BASE_URL"),
+    max_retries=0,  
 )
 MODEL = os.getenv("TYPHOON_MODEL")
 MERGE_SUMMARY = os.getenv("SUMMARY_MERGE") == "1"
 ADD_KEYWORDS = os.getenv("SUMMARY_KEYWORDS", "1") != "0"
 
-# อักษรจีน/ญี่ปุ่น/เกาหลี (โมเดลบางครั้งหลุดภาษาเหล่านี้เข้ามากลางประโยคไทย)
 CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 LANG_RULE = (
-    "ใช้ตัวอักษรไทยและอังกฤษเท่านั้น "
     "ห้ามใช้อักษรจีน ญี่ปุ่น หรือเกาหลีโดยเด็ดขาด "
-    "หากเป็นศัพท์เทคนิคให้ใช้คำไทยหรือภาษาอังกฤษแทน"
+    "ใช้เฉพาะตัวอักษรไทยและตัวอักษรอังกฤษเท่านั้น"
+)
+
+THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
+LATIN_RE = re.compile(r"[A-Za-z]")
+
+def mostly_thai(text, min_ratio=0.3):
+    """สัดส่วนตัวอักษรไทยต่อ (ไทย+อังกฤษ) ต้องไม่ต่ำเกินไป (ยอมให้มีศัพท์อังกฤษปน)"""
+    th = len(THAI_RE.findall(text))
+    la = len(LATIN_RE.findall(text))
+    return (th + la) == 0 or th / (th + la) >= min_ratio
+
+THAI_ONLY_RULE = (
+    "เขียนบทสรุปเป็นภาษาไทยเท่านั้นเสมอ แม้เนื้อหาต้นฉบับจะเป็นภาษาอังกฤษ "
+    "ให้แปลใจความเป็นภาษาไทย ส่วนศัพท์เทคนิคให้เขียนคำไทยแล้วตามด้วยคำอังกฤษในวงเล็บ "
+    "เช่น วงจรการพัฒนาระบบ (SDLC)"
 )
 
 SUMMARY_SYSTEM = (
     "คุณเป็นผู้ช่วยสรุปบทเรียน เนื้อหาอาจเป็นวิชาใดก็ได้ เช่น กฎหมาย วิทยาศาสตร์ ประวัติศาสตร์ "
-    "ตอบเป็นภาษาไทย สรุปเฉพาะสิ่งที่ปรากฏในเนื้อหาที่ให้มาเท่านั้น "
-    "ห้ามแต่งเนื้อหาเพิ่มหรือเปลี่ยนหัวข้อ " + LANG_RULE
+    "สรุปเฉพาะสิ่งที่ปรากฏในเนื้อหาที่ให้มาเท่านั้น "
+    "ห้ามแต่งเนื้อหาเพิ่มหรือเปลี่ยนหัวข้อ " + THAI_ONLY_RULE + " " + LANG_RULE
 )
 
-def ask(system, user, max_tokens=3000, temperature=0.3, attempts=3):
-    # ถ้าเนื้อหาต้นฉบับมีอักษร CJK อยู่แล้ว (เช่นบทเรียนภาษาจีน) ไม่ต้องตรวจ
+class RateLimited(Exception):
+    """Typhoon ตอบ 429 (ถูกเรียกถี่เกินกำหนด) และรอแล้วก็ยังไม่ผ่าน"""
+
+RATE_WAITS = (3, 8) 
+_rate_lock = threading.Lock()
+_rate_hits = 0
+
+def rate_limit_hits():
+    """จำนวนครั้งที่ Typhoon ตอบ 429 ตั้งแต่เปิดเซิร์ฟเวอร์ (ใช้เทียบก่อน/หลังคำขอ)"""
+    return _rate_hits
+
+def _create(**kwargs):
+    global _rate_hits
+    waits = list(RATE_WAITS)
+    retried_server = False
+    while True:
+        try:
+            return client.chat.completions.create(**kwargs)
+        except RateLimitError as e:
+            with _rate_lock:
+                _rate_hits += 1
+            if not waits:
+                raise RateLimited("Typhoon rate limit exceeded") from e
+            wait = waits.pop(0) + random.random()
+            print(f"[llm] rate limited (429), waiting {wait:.0f}s", flush=True)
+            time.sleep(wait)
+        except (APIConnectionError, APIStatusError) as e:
+            status = getattr(e, "status_code", None)
+            if retried_server or (status is not None and status < 500):
+                raise
+            retried_server = True
+            print(f"[llm] API error ({status or 'connection'}), retrying once", flush=True)
+            time.sleep(2)
+
+def ask(system, user, max_tokens=3000, temperature=0.3, attempts=3, require_thai=False):
     allow_cjk = bool(CJK_RE.search(user))
     content = ""
+    retry_note = ""
     for attempt in range(attempts):
         t0 = time.perf_counter()
-        r = client.chat.completions.create(
+        r = _create(
             model=MODEL,
             messages=[
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": user + retry_note},
             ],
             temperature=temperature,
             max_tokens=max_tokens,
@@ -51,18 +99,30 @@ def ask(system, user, max_tokens=3000, temperature=0.3, attempts=3):
             flush=True,
         )
         content = choice.message.content
-        if allow_cjk or not CJK_RE.search(content or ""):
+        problem = None
+        if not allow_cjk and CJK_RE.search(content or ""):
+            problem = "CJK characters found"
+        elif require_thai and not mostly_thai(content or ""):
+            if attempt >= 1:
+                print("[llm] output still not in Thai, giving up retries", flush=True)
+                return content
+            problem = "output is not in Thai"
+            retry_note = "\n\n(สำคัญ: ตอบเป็นภาษาไทยเท่านั้น ห้ามตอบเป็นภาษาอังกฤษ)"
+        if not problem:
             return content
-        print(f"[llm] CJK characters found, retrying ({attempt + 1}/{attempts})", flush=True)
+        print(f"[llm] {problem}, retrying ({attempt + 1}/{attempts})", flush=True)
     return content
 
 def summarize(text):
     system = SUMMARY_SYSTEM
     user = (
         "สรุปเนื้อหาต่อไปนี้ให้กระชับ ตัดส่วนที่ซ้ำซ้อน "
-        "คงใจความสำคัญไว้ จัดเป็นหัวข้อและข้อย่อย\n\n--- เนื้อหา ---\n" + text
+        "คงใจความสำคัญไว้ จัดเป็นหัวข้อและข้อย่อย "
+        + THAI_ONLY_RULE
+        + "\n\n--- เนื้อหา ---\n" + text
+        + "\n--- จบเนื้อหา ---\nเขียนบทสรุปเป็นภาษาไทยเท่านั้น"
     )
-    return ask(system, user)
+    return ask(system, user, require_thai=True)
 
 def summarize_part(text):
     system = SUMMARY_SYSTEM
@@ -70,9 +130,12 @@ def summarize_part(text):
         "ข้อความต่อไปนี้เป็นเพียงส่วนหนึ่งของบทเรียน สรุปให้กระชับ ตัดส่วนที่ซ้ำซ้อน "
         "คงใจความสำคัญไว้ จัดเป็นหัวข้อและข้อย่อย "
         "ใช้หัวข้อระดับ ### ไม่ต้องใส่เลขลำดับหน้าหัวข้อ "
-        "ไม่ต้องมีชื่อเรื่องรวม คำนำ หรือบทสรุปท้าย\n\n--- เนื้อหา ---\n" + text
+        "ไม่ต้องมีชื่อเรื่องรวม คำนำ หรือบทสรุปท้าย "
+        + THAI_ONLY_RULE
+        + "\n\n--- เนื้อหา ---\n" + text
+        + "\n--- จบเนื้อหา ---\nเขียนบทสรุปเป็นภาษาไทยเท่านั้น"
     )
-    return ask(system, user)
+    return ask(system, user, require_thai=True)
 
 def _keyword_lines(raw):
     """เก็บเฉพาะบรรทัดที่เป็นรายการ (- / * / 1.) แล้วจัดให้เป็นรูปแบบ "- ..." เหมือนกันหมด"""

@@ -419,7 +419,6 @@
             reader.onload = () => {
                 const text = String(reader.result || '');
                 if (text.includes('\ufffd')) {
-                    // ไฟล์ .txt ภาษาไทยจาก Windows บางไฟล์ไม่ใช่ UTF-8
                     const retry = new FileReader();
                     retry.onload = () => show(String(retry.result || ''));
                     retry.onerror = () => show(text);
@@ -495,10 +494,12 @@
         return Math.floor(sec / 60) + ' นาที ' + (sec % 60) + ' วินาที';
     }
 
-    function startTimer(el, label) {
+    function startTimer(el, label, slowHint) {
         const t0 = Date.now();
         const show = () => {
-            el.textContent = label + ' (' + formatElapsed(Math.floor((Date.now() - t0) / 1000)) + ')';
+            const sec = Math.floor((Date.now() - t0) / 1000);
+            el.textContent = label + ' (' + formatElapsed(sec) + ')' +
+                (slowHint && sec >= 60 ? ' ' + slowHint : '');
         };
         show();
         const id = setInterval(show, 1000);
@@ -512,7 +513,11 @@
 
         btn.disabled = true;
         btn.textContent = 'กำลังสรุป...';
-        const stopTimer = startTimer(out, 'กำลังประมวลผล กรุณารอสักครู่...');
+        const stopTimer = startTimer(
+            out,
+            'กำลังประมวลผล กรุณารอสักครู่...',
+            'ใช้เวลานานกว่าปกติ อาจเพราะไฟล์ยาวหรือ AI มีคำขอจำนวนมาก'
+        );
 
         try {
             const res = await fetch('/api/summarize', { method: 'POST', body: fd });
@@ -531,8 +536,10 @@
                     if (data.summary_id) sessionStorage.setItem('lessonSummaryId', String(data.summary_id));
                     else sessionStorage.removeItem('lessonSummaryId');
                 } catch (e) {}
+                if (data.notice) showAlert(data.notice);
             } else {
                 out.textContent = '⚠️ ' + data.error;
+                if (data.rate_limited) showAlert(data.error);
             }
         } catch (e) {
             out.textContent = '⚠️ เชื่อมต่อเซิร์ฟเวอร์ไม่ได้';
@@ -602,7 +609,10 @@
                 ['quizAnswers', 'quizResult', 'quizScore'].forEach(k => sessionStorage.removeItem(k));
                 location.href = '/quiz';
             } else {
-                showAlert(data.error || 'สร้างข้อสอบไม่สำเร็จ ลองใหม่อีกครั้ง', 'error');
+                showAlert(
+                    data.error || 'สร้างข้อสอบไม่สำเร็จ ลองใหม่อีกครั้ง',
+                    data.rate_limited ? 'warning' : 'error'
+                );
             }
         } catch (e) {
             showAlert('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', 'error');
